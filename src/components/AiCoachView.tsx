@@ -29,7 +29,7 @@ import {
 } from '../reportGenerator';
 import { AdaptiveSummary } from '../adaptiveEngine';
 import { createId } from '../storage';
-import { EXERCISE_LIBRARY, findLibraryImage } from '../exerciseLibrary';
+import { findLibraryImage } from '../exerciseLibrary';
 import {
   ClampedPlanItem,
   clampProposedExercise,
@@ -141,20 +141,25 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
       }
     }
 
-    let maxPain = 0;
-    let maxPainDelta = 0;
-    for (const s of periodSummary.sessions) {
-      maxPain = Math.max(maxPain, s.generalPainBefore, s.generalPainAfter);
-      maxPainDelta = Math.max(
-        maxPainDelta,
-        s.generalPainAfter - s.generalPainBefore
-      );
-      for (const r of s.results) {
-        if (!r.skipped) {
-          maxPain = Math.max(maxPain, r.painLevel);
-        }
-      }
-    }
+    const recentSessions = [...sessions]
+      .sort((a, b) =>
+        `${b.dateIso} ${b.timeIso}`.localeCompare(`${a.dateIso} ${a.timeIso}`)
+      )
+      .slice(0, 20)
+      .map((s) => ({
+        dateIso: s.dateIso,
+        timeIso: s.timeIso,
+        generalPainBefore: s.generalPainBefore,
+        generalPainAfter: s.generalPainAfter,
+        ...(s.notes ? { notes: s.notes } : {}),
+        results: s.results.map((r) => ({
+          exerciseId: r.exerciseId,
+          exerciseName: r.exerciseName,
+          painLevel: r.painLevel,
+          skipped: r.skipped,
+          ...(r.comment ? { comment: r.comment } : {}),
+        })),
+      }));
 
     return {
       exerciseStatuses: Array.from(statusMap.values()),
@@ -166,13 +171,20 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
         repsOrDuration: ex.repsOrDuration,
         targetWeightKg: ex.targetWeightKg ?? 0,
       })),
-      libraryNames: EXERCISE_LIBRARY.map((e) => e.name),
-      safetyMetrics: {
-        maxPain,
-        maxPainDelta,
-      },
+      recentSessions,
+      focusArea: profile.focusArea,
+      limitations: profile.limitations,
+      painThreshold: profile.painThreshold,
     };
-  }, [periodSummary, adaptiveSummary.suggestions, exercises]);
+  }, [
+    periodSummary,
+    adaptiveSummary.suggestions,
+    exercises,
+    sessions,
+    profile.focusArea,
+    profile.limitations,
+    profile.painThreshold,
+  ]);
 
   const runAnalysis = async () => {
     setAnalyzing(true);

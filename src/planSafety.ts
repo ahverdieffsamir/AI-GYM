@@ -50,18 +50,225 @@ export function roundWeightKg(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+export type RepsUnit = 'reps' | 'sec' | 'min' | 'other';
+
+export interface ParsedRepsOrDuration {
+  min: number;
+  max: number;
+  isRange: boolean;
+  unit: RepsUnit;
+  /** Value converted to base unit (seconds for time, raw count for reps/other). */
+  minBase: number;
+  maxBase: number;
+  /** Original substring matched as the number/range token. */
+  matchText: string;
+  /** Text before the number/range token. */
+  prefix: string;
+  /** Text after the number/range token (usually unit + tail like "раз" / "сек на сторону"). */
+  suffix: string;
+}
+
+const TIME_MIN_RE = /(?<!\p{L})(?:мин|минут[аыу]?|min)(?!\p{L})/iu;
+const TIME_SEC_RE = /(?<!\p{L})(?:сек|секунд[аыу]?|с|sec)(?!\p{L})/iu;
+const REPS_RE = /(?<!\p{L})(?:раз|раза|повт|повтор\p{L}*|reps?)(?!\p{L})/iu;
+
+export function detectRepsUnit(text: string): RepsUnit {
+  if (TIME_MIN_RE.test(text)) return 'min';
+  if (TIME_SEC_RE.test(text)) return 'sec';
+  if (REPS_RE.test(text)) return 'reps';
+  return 'other';
+}
+
+function toBaseValue(value: number, unit: RepsUnit): number {
+  if (unit === 'min') return value * 60;
+  return value;
+}
+
+function fromBaseValue(baseValue: number, unit: RepsUnit): number {
+  if (unit === 'min') return Math.round((baseValue / 60) * 10) / 10;
+  return Math.floor(baseValue + 1e-9);
+}
+
+function formatNumberRu(value: number): string {
+  return Number.isInteger(value)
+    ? String(value)
+    : String(Math.round(value * 10) / 10);
+}
+
+export function parseRepsOrDuration(text: string): ParsedRepsOrDuration | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  const match = clean.match(
+    /(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?/u
+  );
+  if (!match || match.index === undefined) return null;
+
+  const first = Number(match[1].replace(',', '.'));
+  if (!Number.isFinite(first)) return null;
+
+  const hasSecond = typeof match[2] === 'string' && match[2].length > 0;
+  const second = hasSecond ? Number(match[2].replace(',', '.')) : first;
+  if (!Number.isFinite(second)) return null;
+
+  const min = Math.min(first, second);
+  const max = Math.max(first, second);
+  const unit = detectRepsUnit(clean);
+  const prefix = clean.slice(0, match.index);
+  const suffix = clean.slice(match.index + match[0].length);
+
+  return {
+    min,
+    max,
+    isRange: hasSecond,
+    unit,
+    minBase: toBaseValue(min, unit),
+    maxBase: toBaseValue(max, unit),
+    matchText: match[0],
+    prefix,
+    suffix,
+  };
+}
+
+function isTimeUnit(unit: RepsUnit): boolean {
+  return unit === 'sec' || unit === 'min';
+}
+
+export function clampRepsOrDuration(
+  proposedText: string,
+  options: {
+    previousText?: string;
+    strictNoGrowth?: boolean;
+    strictNewMaxReps?: number;
+    strictNewMaxSec?: number;
+  }
+): { value: string; adjusted: boolean; reason?: string } {
+  const maxLen = PLAN_LIMITS.MAX_REPS_LENGTH;
+  const trimmed = proposedText.trim();
+  const next = parseRepsOrDuration(trimmed);
+  if (!next) {
+    return { value: trimmed.slice(0, maxLen), adjusted: false };
+  }
+
+  // Brand-new exercise in strict relief mode
+  if (!options.previousText) {
+    if (!options.strictNoGrowth) {
+      return { value: trimmed.slice(0, maxLen), adjusted: false };
+    }
+    const maxAllowedBase = isTimeUnit(next.unit)
+      ? (options.strictNewMaxSec ?? 30)
+      : (options.strictNewMaxReps ?? PLAN_LIMITS.MAX_STRICT_NEW_REPS);
+
+    if (next.maxBase <= maxAllowedBase && next.minBase <= maxAllowedBase) {
+      return { value: trimmed.slice(0, maxLen), adjusted: false };
+    }
+    const cappedMin = Math.min(next.min, fromBaseValue(maxAllowedBase, next.unit));
+    const cappedMax = Math.min(next.max, fromBaseValue(maxAllowedBase, next.unit));
+    const token = next.isRange
+      ? cappedMin === cappedMax
+        ? formatNumberRu(cappedMax)
+        : `${formatNumberRu(cappedMin)}-${formatNumberRu(cappedMax)}`
+      : formatNumberRu(cappedMax);
+    return {
+      value: `${next.prefix}${token}${next.suffix}`.slice(0, maxLen).trim(),
+      adjusted: true,
+      reason: `Ограничено для нового упражнения при высокой боли (до ${formatNumberRu(fromBaseValue(maxAllowedBase, next.unit))})`,
+    };
+  }
+
+  const prev = parseRepsOrDuration(options.previousText);
+  if (!prev || prev.maxBase <= 0) {
+    return { value: trimmed.slice(0, maxLen), adjusted: false };
+  }
+
+  // Check unit compatibility: sec <-> min are comparable; reps <-> other are comparable
+  const prevIsTime = isTimeUnit(prev.unit);
+  const nextIsTime = isTimeUnit(next.unit);
+  if (prevIsTime !== nextIsTime) {
+    if (options.strictNoGrowth) {
+      return {
+        value: options.previousText.trim().slice(0, maxLen),
+        adjusted: true,
+        reason: 'Смена единиц измерения заблокирована в щадящем режиме',
+      };
+    }
+    // Keep conservative fallback: return previous format if switching reps -> time without control
+    return {
+      value: options.previousText.trim().slice(0, maxLen),
+      adjusted: true,
+      reason: 'Сохранены прежние единицы измерения (раз/сек/мин)',
+    };
+  }
+
+  // Compute allowed upper bound in base units
+  let maxAllowedBase: number;
+  if (options.strictNoGrowth) {
+    maxAllowedBase = prev.maxBase;
+  } else {
+    const absBonusBase = prevIsTime ? 2 : PLAN_LIMITS.MAX_REPS_INCREASE_ABS;
+    maxAllowedBase = Math.max(
+      Math.floor(prev.maxBase * PLAN_LIMITS.MAX_REPS_INCREASE_RATIO + 1e-9),
+      prev.maxBase + absBonusBase
+    );
+  }
+
+  // Also cap min bound when strictNoGrowth is active or when min exceeds maxAllowedBase
+  const maxMinAllowedBase = options.strictNoGrowth
+    ? prev.minBase
+    : maxAllowedBase;
+
+  if (next.maxBase <= maxAllowedBase && next.minBase <= maxMinAllowedBase) {
+    return { value: trimmed.slice(0, maxLen), adjusted: false };
+  }
+
+  const nextMinBase = Math.min(next.minBase, maxMinAllowedBase);
+  const nextMaxBase = Math.min(next.maxBase, maxAllowedBase);
+
+  const renderInSec =
+    next.unit === 'min' && Math.max(nextMinBase, nextMaxBase) < 60;
+  const outputUnit: RepsUnit = renderInSec ? 'sec' : next.unit;
+  const finalMinVal = fromBaseValue(
+    Math.min(nextMinBase, nextMaxBase),
+    outputUnit
+  );
+  const finalMaxVal = fromBaseValue(
+    Math.max(nextMinBase, nextMaxBase),
+    outputUnit
+  );
+
+  const token = next.isRange
+    ? finalMinVal === finalMaxVal
+      ? formatNumberRu(finalMaxVal)
+      : `${formatNumberRu(finalMinVal)}-${formatNumberRu(finalMaxVal)}`
+    : formatNumberRu(finalMaxVal);
+
+  const suffix = renderInSec
+    ? next.suffix.replace(TIME_MIN_RE, 'сек')
+    : next.suffix;
+  const value = `${next.prefix}${token}${suffix}`.slice(0, maxLen).trim();
+  const displayMax =
+    outputUnit === 'min'
+      ? `${formatNumberRu(fromBaseValue(maxAllowedBase, 'min'))} мин`
+      : outputUnit === 'sec'
+        ? `${formatNumberRu(maxAllowedBase)} сек`
+        : `${formatNumberRu(maxAllowedBase)}`;
+
+  return {
+    value,
+    adjusted: true,
+    reason: options.strictNoGrowth
+      ? `Рост повторов/длительности заблокирован (до ${displayMax})`
+      : `Ограничен рост повторов/времени (до ${displayMax})`,
+  };
+}
+
 export function parseFirstNumber(text: string): number | null {
-  const match = text.match(/(\d+(?:[.,]\d+)?)/);
-  if (!match) return null;
-  const num = Number(match[1].replace(',', '.'));
-  return Number.isFinite(num) ? num : null;
+  const parsed = parseRepsOrDuration(text);
+  return parsed ? parsed.min : null;
 }
 
 export function replaceFirstNumber(text: string, nextValue: number): string {
-  const formatted = Number.isInteger(nextValue)
-    ? String(nextValue)
-    : String(Math.round(nextValue * 10) / 10);
-  return text.replace(/\d+(?:[.,]\d+)?/, formatted);
+  const formatted = formatNumberRu(nextValue);
+  return text.replace(/\d+(?:[.,]\d+)?/u, formatted);
 }
 
 export function levenshteinDistance(a: string, b: string): number {
@@ -215,22 +422,15 @@ export function clampProposedExercise(
     );
   }
 
-  // Cap reps/duration growth for existing exercises: max(+20%, +2)
+  // Cap reps/duration growth (both bounds of ranges + unit conversion sec/min)
   if (previous) {
-    const prevNum = parseFirstNumber(previous.repsOrDuration);
-    const nextNum = parseFirstNumber(reps);
-    if (prevNum !== null && nextNum !== null && prevNum > 0) {
-      const maxReps = Math.max(
-        Math.floor(prevNum * PLAN_LIMITS.MAX_REPS_INCREASE_RATIO),
-        prevNum + PLAN_LIMITS.MAX_REPS_INCREASE_ABS
-      );
-      if (nextNum > maxReps) {
-        reps = replaceFirstNumber(reps, maxReps).slice(
-          0,
-          PLAN_LIMITS.MAX_REPS_LENGTH
-        );
-        adjustments.push(`Ограничен рост повторов/времени (до ${maxReps})`);
-      }
+    const repsCheck = clampRepsOrDuration(reps, {
+      previousText: previous.repsOrDuration,
+      strictNoGrowth: false,
+    });
+    if (repsCheck.adjusted) {
+      reps = repsCheck.value;
+      if (repsCheck.reason) adjustments.push(repsCheck.reason);
     }
   }
 

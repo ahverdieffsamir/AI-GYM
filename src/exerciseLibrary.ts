@@ -14,6 +14,8 @@ export interface LibraryExercise {
   steps: string[];
   breathing: string;
   mistakes: string[];
+  contraindications?: FocusArea[];
+  movementTags?: string[];
 }
 
 export const EXERCISE_LIBRARY: LibraryExercise[] = [
@@ -39,6 +41,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Спешка и задержка дыхания.',
       'Блокировка локтей в переразгибании.',
     ],
+    contraindications: [],
+    movementTags: ['flexion', 'extension', 'quadruped', 'kneeling'],
   },
   {
     id: 'lib-glute-bridge',
@@ -62,6 +66,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Отрыв пяток от пола.',
       'Сведение коленей внутрь.',
     ],
+    contraindications: [],
+    movementTags: ['hip_extension', 'supine'],
   },
   {
     id: 'lib-bird-dog',
@@ -85,6 +91,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Разворот таза в сторону.',
       'Запрокидывание головы вверх.',
     ],
+    contraindications: [],
+    movementTags: ['quadruped', 'kneeling', 'shoulder_support', 'extension'],
   },
   {
     id: 'lib-dead-bug',
@@ -107,6 +115,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Отрыв поясницы и появление просвета под спиной.',
       'Слишком низкое опускание ноги до потери контроля.',
     ],
+    contraindications: [],
+    movementTags: ['core', 'supine', 'flexion'],
   },
   {
     id: 'lib-chin-tuck',
@@ -129,6 +139,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Наклон головы вниз вместо горизонтального сдвига.',
       'Подъём плеч к ушам.',
     ],
+    contraindications: [],
+    movementTags: ['neck', 'seated'],
   },
   {
     id: 'lib-side-plank',
@@ -151,6 +163,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Провал плеча к уху.',
       'Смещение таза назад или вперёд.',
     ],
+    contraindications: ['SHOULDER'],
+    movementTags: ['plank', 'side_plank', 'shoulder_support', 'core_lateral'],
   },
   {
     id: 'lib-heel-slides',
@@ -172,6 +186,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Слишком резкое подтягивание через боль.',
       'Перекос таза.',
     ],
+    contraindications: [],
+    movementTags: ['knee_flexion', 'supine'],
   },
   {
     id: 'lib-quad-iso',
@@ -192,6 +208,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Усиление боли внутри колена.',
       'Напряжение спины и шеи вместо бедра.',
     ],
+    contraindications: [],
+    movementTags: ['knee_iso', 'seated'],
   },
   {
     id: 'lib-wall-sit',
@@ -212,6 +230,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Завал коленей внутрь.',
       'Упор руками в бёдра.',
     ],
+    contraindications: [],
+    movementTags: ['squat', 'knee_load', 'deep_knee'],
   },
   {
     id: 'lib-pendulum',
@@ -232,6 +252,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Активное вращение плечом за счёт мышц вместо инерции.',
       'Напряжение кисти и предплечья.',
     ],
+    contraindications: [],
+    movementTags: ['shoulder_mobility', 'decompression'],
   },
   {
     id: 'lib-wall-slides',
@@ -252,6 +274,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Сильный прогиб поясницы при отрыве рёбер.',
       'Болезненный щелчок в верхней точке.',
     ],
+    contraindications: [],
+    movementTags: ['overhead', 'shoulder_elevation', 'scapular'],
   },
   {
     id: 'lib-band-ext-rot',
@@ -274,6 +298,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Отрыв локтя от корпуса.',
       'Слишком большое сопротивление с рывком.',
     ],
+    contraindications: [],
+    movementTags: ['shoulder_rotation', 'band', 'resistance'],
   },
   {
     id: 'lib-thoracic-open',
@@ -294,6 +320,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Отрыв верхнего колена от нижнего.',
       'Рывок в плечевом суставе.',
     ],
+    contraindications: ['LOWER_BACK'],
+    movementTags: ['rotation', 'twist', 'thoracic_rotation'],
   },
   {
     id: 'lib-breathing-relax',
@@ -315,6 +343,8 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Форсированный глубокий вдох до головокружения.',
       'Подъём плеч на вдохе.',
     ],
+    contraindications: [],
+    movementTags: ['breathing', 'relaxation'],
   },
 ];
 

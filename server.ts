@@ -3,12 +3,19 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { EXERCISE_LIBRARY } from './src/exerciseLibrary.ts';
 import {
   applyHardSafetyRules,
-  parseSafetyMetrics,
+  buildRedFlagResponse,
+  computeServerReduceStatuses,
+  computeServerSafetyMetrics,
+  detectRedFlagsInRecentSessions,
+  detectUserRedFlags,
+  sanitizeChatReply,
   sanitizeCurrentPlan,
   sanitizeExerciseStatuses,
-  sanitizeLibraryNames,
+  sanitizeFocusArea,
+  sanitizeRecentSessions,
   validateAnalysisPayload,
 } from './src/serverSafety.ts';
 
@@ -258,8 +265,10 @@ async function startServer() {
         extraQuestion,
         exerciseStatuses,
         currentPlan,
-        libraryNames,
-        safetyMetrics,
+        recentSessions,
+        focusArea,
+        limitations,
+        painThreshold,
       } = req.body ?? {};
       if (typeof reportText !== 'string' || !reportText.trim()) {
         res.status(400).json({ error: 'Пустой текст отчёта для анализа.' });
@@ -267,11 +276,42 @@ async function startServer() {
       }
 
       const safePlan = sanitizeCurrentPlan(currentPlan);
-      const safeStatuses = sanitizeExerciseStatuses(exerciseStatuses);
-      const safeLibraryNames = sanitizeLibraryNames(libraryNames);
-      const safeMetrics = parseSafetyMetrics(safetyMetrics);
+      const clientStatuses = sanitizeExerciseStatuses(exerciseStatuses);
+      const safeRecentSessions = sanitizeRecentSessions(recentSessions);
+      const safeFocusArea = sanitizeFocusArea(focusArea);
+      const safeLimitations =
+        typeof limitations === 'string' ? limitations.slice(0, 1000) : '';
+      const serverLibraryNames = EXERCISE_LIBRARY.map((e) => e.name);
+
+      // Recompute safety metrics and REDUCE statuses on server (do NOT trust client safetyMetrics)
+      const serverMetrics = computeServerSafetyMetrics(safeRecentSessions);
+      const serverReduceStatuses = computeServerReduceStatuses(
+        safeRecentSessions,
+        Number(painThreshold)
+      );
+      const mergedStatuses = [
+        ...serverReduceStatuses,
+        ...clientStatuses.filter(
+          (st) =>
+            !serverReduceStatuses.some(
+              (sr) => sr.name.toLowerCase() === st.name.toLowerCase()
+            )
+        ),
+      ];
+
+      const extraQuestionStr =
+        typeof extraQuestion === 'string' ? extraQuestion.slice(0, 1000) : '';
+      const redFlagMatches = Array.from(
+        new Set([
+          ...detectUserRedFlags(extraQuestionStr),
+          ...detectRedFlagsInRecentSessions(safeRecentSessions),
+        ])
+      );
+
       const strictReliefMode =
-        safeMetrics.maxPain >= 7 || safeMetrics.maxPainDelta >= 3;
+        serverMetrics.maxPain >= 7 ||
+        serverMetrics.maxPainDelta >= 3 ||
+        redFlagMatches.length > 0;
 
       const ai = getAiClient();
       const currentPlanBlock =
@@ -284,12 +324,12 @@ async function startServer() {
               .join('\n')
           : 'Текущий план пуст.';
       const libraryBlock =
-        safeLibraryNames.length > 0
-          ? safeLibraryNames.join('\n')
+        serverLibraryNames.length > 0
+          ? serverLibraryNames.join('\n')
           : 'Список библиотеки не передан.';
       const statusesBlock =
-        safeStatuses.length > 0
-          ? safeStatuses
+        mergedStatuses.length > 0
+          ? mergedStatuses
               .map(
                 (s) =>
                   `- ${s.exerciseId ? `id=${s.exerciseId} | ` : ''}${s.name}: ${s.status}`
@@ -300,7 +340,7 @@ async function startServer() {
       const userPrompt = [
         'Проанализируй данные пользователя и верни структурированный разбор и обновлённый план.',
         strictReliefMode
-          ? 'ВНИМАНИЕ: зафиксирована боль ≥7/10 или рост боли на ≥3 пункта после занятия — допускается ТОЛЬКО облегчение плана и рекомендация врача.'
+          ? 'ВНИМАНИЕ: зафиксирована боль ≥7/10, рост боли на ≥3 пункта после занятия или тревожные симптомы — допускается ТОЛЬКО облегчение плана и рекомендация врача.'
           : '',
         '',
         '<report>',
@@ -402,9 +442,15 @@ async function startServer() {
       const enforced = applyHardSafetyRules(
         validated.data,
         safePlan,
-        safeStatuses,
-        safeLibraryNames,
-        safeMetrics
+        mergedStatuses,
+        serverLibraryNames,
+        serverMetrics,
+        {
+          focusArea: safeFocusArea,
+          limitations: safeLimitations,
+          library: EXERCISE_LIBRARY,
+          redFlagMatches,
+        }
       );
 
       res.json({ analysis: enforced, analyzedAt: new Date().toISOString() });
@@ -422,7 +468,6 @@ async function startServer() {
         return;
       }
 
-      const ai = getAiClient();
       const recentMessages = messages.slice(-12).filter(
         (m): m is { role: 'user' | 'assistant'; content: string } =>
           Boolean(
@@ -437,6 +482,22 @@ async function startServer() {
         res.status(400).json({ error: 'Пустое сообщение.' });
         return;
       }
+
+      const lastUserMessage = [...recentMessages]
+        .reverse()
+        .find((m) => m.role === 'user');
+      if (lastUserMessage) {
+        const redFlagMatches = detectUserRedFlags(lastUserMessage.content);
+        if (redFlagMatches.length > 0) {
+          res.json({
+            reply: buildRedFlagResponse(redFlagMatches),
+            redFlagTriggered: true,
+          });
+          return;
+        }
+      }
+
+      const ai = getAiClient();
 
       const formattedConversation = recentMessages
         .map((m) =>
@@ -472,8 +533,10 @@ async function startServer() {
         return;
       }
 
+      const sanitized = sanitizeChatReply(rawReply);
+
       const MAX_CHAT_REPLY = 1500;
-      let reply = rawReply;
+      let reply = sanitized.reply;
       if (reply.length > MAX_CHAT_REPLY) {
         const sliced = reply.slice(0, MAX_CHAT_REPLY);
         const lastBoundary = Math.max(
@@ -489,7 +552,7 @@ async function startServer() {
           ).trim() + '…';
       }
 
-      res.json({ reply });
+      res.json({ reply, filtered: sanitized.filtered || undefined });
     } catch (err) {
       const { status, message } = extractApiError(err);
       res.status(status).json({ error: message });
