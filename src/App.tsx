@@ -36,7 +36,6 @@ import {
   saveAdaptiveState,
 } from './adaptiveEngine';
 import {
-  clearPreviousExercises,
   clearWorkoutDraft,
   createBackupJson,
   createId,
@@ -45,16 +44,18 @@ import {
   loadAiAnalysis,
   loadAiChat,
   loadExercises,
-  loadPreviousExercises,
+  loadPreviousPlanHistory,
   loadProfile,
   loadSessions,
   loadWellnessEntries,
   loadWorkoutDraft,
+  MAX_PLAN_SNAPSHOTS,
   parseBackupJson,
+  PlanSnapshot,
   saveAiAnalysis,
   saveAiChat,
   saveExercises,
-  savePreviousExercises,
+  savePreviousPlanHistory,
   saveProfile,
   saveSessions,
   saveWellnessEntries,
@@ -104,8 +105,8 @@ export default function App() {
   const [showGuidedPlayer, setShowGuidedPlayer] = useState(false);
 
   const [exercises, setExercises] = useState<Exercise[]>(() => loadExercises());
-  const [previousExercises, setPreviousExercises] = useState<Exercise[] | null>(
-    () => loadPreviousExercises()
+  const [planHistory, setPlanHistory] = useState<PlanSnapshot[]>(() =>
+    loadPreviousPlanHistory()
   );
   const [sessions, setSessions] = useState<WorkoutSession[]>(() =>
     loadSessions()
@@ -546,23 +547,35 @@ export default function App() {
 
   const saveSnapshotBeforeReplace = (current: Exercise[]) => {
     if (current.length > 0) {
-      setPreviousExercises(current);
-      savePreviousExercises(current);
+      const nextHistory = [
+        { savedAt: new Date().toISOString(), exercises: current },
+        ...planHistory,
+      ].slice(0, MAX_PLAN_SNAPSHOTS);
+      setPlanHistory(nextHistory);
+      savePreviousPlanHistory(nextHistory);
     }
   };
 
   const handleReplacePlan = (next: Exercise[]) => {
     saveSnapshotBeforeReplace(exercises);
     updateExercises(next);
-    showToast(`План обновлён (${next.length} упр.) — можно откатить`);
+    const savedCount = Math.min(MAX_PLAN_SNAPSHOTS, planHistory.length + 1);
+    showToast(
+      `План обновлён (${next.length} упр.) — в истории откатов: ${savedCount}`
+    );
   };
 
   const handleRollbackPlan = () => {
-    if (!previousExercises || previousExercises.length === 0) return;
-    updateExercises(previousExercises);
-    setPreviousExercises(null);
-    clearPreviousExercises();
-    showToast('Предыдущий план восстановлен');
+    if (planHistory.length === 0) return;
+    const [latest, ...rest] = planHistory;
+    updateExercises(latest.exercises);
+    setPlanHistory(rest);
+    savePreviousPlanHistory(rest);
+    showToast(
+      rest.length > 0
+        ? `Предыдущий план восстановлен (осталось откатов: ${rest.length})`
+        : 'Предыдущий план восстановлен'
+    );
   };
 
   const handleAppendPlan = (items: Exercise[]) => {
@@ -801,7 +814,8 @@ export default function App() {
             onReplacePlan={handleReplacePlan}
             onAppendPlan={handleAppendPlan}
             onApplyTemplate={handleApplyTemplate}
-            canRollback={Boolean(previousExercises && previousExercises.length > 0)}
+            canRollback={planHistory.length > 0}
+            rollbackCount={planHistory.length}
             onRollbackPlan={handleRollbackPlan}
           />
         )}
@@ -845,7 +859,8 @@ export default function App() {
             adaptiveSummary={adaptiveSummary}
             analysis={aiAnalysis}
             chatMessages={aiChat}
-            canRollback={Boolean(previousExercises && previousExercises.length > 0)}
+            canRollback={planHistory.length > 0}
+            rollbackCount={planHistory.length}
             onSaveAnalysis={handleSaveAiAnalysis}
             onSaveChat={handleSaveAiChat}
             onApplyProposedPlan={(nextPlan) => {

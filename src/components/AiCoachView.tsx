@@ -45,6 +45,7 @@ interface AiCoachViewProps {
   analysis: AiAnalysisResult | null;
   chatMessages: AiChatMessage[];
   canRollback: boolean;
+  rollbackCount?: number;
   onSaveAnalysis: (analysis: AiAnalysisResult | null) => void;
   onSaveChat: (messages: AiChatMessage[]) => void;
   onApplyProposedPlan: (nextPlan: Exercise[]) => void;
@@ -68,6 +69,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
   analysis,
   chatMessages,
   canRollback,
+  rollbackCount = 0,
   onSaveAnalysis,
   onSaveChat,
   onApplyProposedPlan,
@@ -408,10 +410,11 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
             )}
 
             <p className="text-[11px] leading-relaxed text-[#55625D] dark:text-[#9BAFA7]">
-              При запуске разбора или отправке сообщения в чат данные о
-              тренировках, уровне боли, сне, стрессе и утренней скованности (без
-              вашего имени) отправляются в Google Gemini для формирования
-              ответа.
+              Имя не отправляется в AI-запросах. Однако в Google Gemini
+              передаются данные о тренировках, боли, сне, стрессе и скованности,
+              а также свободный текст (ограничения, комментарии, пожелание к
+              плану и сообщения в чате) — пожалуйста, не вводите туда лишние
+              личные данные.
             </p>
           </section>
 
@@ -483,7 +486,9 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
                           className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E0E7E4] bg-[#F8FAF9] px-3 text-xs font-medium text-[#16201C] hover:bg-white dark:border-[#263530] dark:bg-[#0F1614] dark:text-[#EBF2EF]"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          Откатить
+                          {rollbackCount > 1
+                            ? `Откатить (${rollbackCount})`
+                            : 'Откатить'}
                         </button>
                       )}
                       <button

@@ -281,33 +281,87 @@ export function saveExercises(exercises: Exercise[]): void {
 }
 
 const KEY_PREV_EXERCISES = 'lfk_app_prev_exercises_v1';
+const KEY_PREV_EXERCISES_HISTORY = 'lfk_app_prev_exercises_history_v1';
+export const MAX_PLAN_SNAPSHOTS = 3;
 
-export function loadPreviousExercises(): Exercise[] | null {
+export interface PlanSnapshot {
+  savedAt: string;
+  exercises: Exercise[];
+}
+
+export function loadPreviousPlanHistory(): PlanSnapshot[] {
   try {
-    const raw = localStorage.getItem(KEY_PREV_EXERCISES);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    return parsed;
+    const rawHistory = localStorage.getItem(KEY_PREV_EXERCISES_HISTORY);
+    if (rawHistory) {
+      const parsed = JSON.parse(rawHistory);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter(
+            (item): item is PlanSnapshot =>
+              Boolean(
+                item &&
+                  typeof item.savedAt === 'string' &&
+                  Array.isArray(item.exercises) &&
+                  item.exercises.length > 0
+              )
+          )
+          .slice(0, MAX_PLAN_SNAPSHOTS);
+      }
+    }
+    const legacyRaw = localStorage.getItem(KEY_PREV_EXERCISES);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
+      if (Array.isArray(legacy) && legacy.length > 0) {
+        return [{ savedAt: new Date().toISOString(), exercises: legacy }];
+      }
+    }
+    return [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-export function savePreviousExercises(exercises: Exercise[]): void {
+export function savePreviousPlanHistory(history: PlanSnapshot[]): void {
   try {
-    localStorage.setItem(KEY_PREV_EXERCISES, JSON.stringify(exercises));
+    const trimmed = history.slice(0, MAX_PLAN_SNAPSHOTS);
+    localStorage.setItem(KEY_PREV_EXERCISES_HISTORY, JSON.stringify(trimmed));
+    if (trimmed.length > 0) {
+      localStorage.setItem(
+        KEY_PREV_EXERCISES,
+        JSON.stringify(trimmed[0].exercises)
+      );
+    } else {
+      localStorage.removeItem(KEY_PREV_EXERCISES);
+    }
   } catch {
     // Ignore
   }
 }
 
-export function clearPreviousExercises(): void {
+export function clearPreviousPlanHistory(): void {
   try {
+    localStorage.removeItem(KEY_PREV_EXERCISES_HISTORY);
     localStorage.removeItem(KEY_PREV_EXERCISES);
   } catch {
     // Ignore
   }
+}
+
+export function loadPreviousExercises(): Exercise[] | null {
+  const history = loadPreviousPlanHistory();
+  return history.length > 0 ? history[0].exercises : null;
+}
+
+export function savePreviousExercises(exercises: Exercise[]): void {
+  const history = loadPreviousPlanHistory();
+  savePreviousPlanHistory([
+    { savedAt: new Date().toISOString(), exercises },
+    ...history,
+  ]);
+}
+
+export function clearPreviousExercises(): void {
+  clearPreviousPlanHistory();
 }
 
 export function loadSessions(): WorkoutSession[] {

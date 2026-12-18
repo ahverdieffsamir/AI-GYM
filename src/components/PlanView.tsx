@@ -35,6 +35,7 @@ interface PlanViewProps {
   onAppendPlan: (items: Exercise[]) => void;
   onApplyTemplate: (template: PlanTemplate, mode: 'replace' | 'append') => void;
   canRollback?: boolean;
+  rollbackCount?: number;
   onRollbackPlan?: () => void;
 }
 
@@ -61,6 +62,7 @@ export const PlanView: React.FC<PlanViewProps> = ({
   onAppendPlan,
   onApplyTemplate,
   canRollback = false,
+  rollbackCount = 0,
   onRollbackPlan,
 }) => {
   const [subView, setSubView] = useState<PlanSubView>('PLAN');
@@ -112,7 +114,7 @@ export const PlanView: React.FC<PlanViewProps> = ({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1F6F5C]/35 bg-[#1F6F5C]/8 px-4 py-2 text-sm font-medium text-[#1F6F5C] transition-colors hover:bg-[#1F6F5C]/15 dark:border-[#43B398]/40 dark:bg-[#43B398]/12 dark:text-[#43B398] whitespace-nowrap shrink-0"
             >
               <RotateCcw className="h-4 w-4" />
-              Откатить
+              {rollbackCount > 1 ? `Откатить (${rollbackCount})` : 'Откатить'}
             </button>
           )}
           <button
