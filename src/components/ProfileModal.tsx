@@ -296,6 +296,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               placeholder="Например: Алексей"
               className="min-h-[44px] w-full rounded-xl border border-[#E0E7E4] bg-[#F8FAF9] px-3.5 py-2 text-sm text-[#16201C] focus:border-[#1F6F5C] focus:bg-white focus:outline-none dark:border-[#263530] dark:bg-[#0F1614] dark:text-[#EBF2EF] dark:focus:border-[#43B398]"
             />
+            <p className="mt-1 text-[11px] text-[#55625D] dark:text-[#9BAFA7]">
+              Имя хранится только на устройстве и не передаётся в AI-отчётах.
+            </p>
           </div>
 
           {/* Focus Area */}
@@ -541,8 +544,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               Резервная копия данных
             </p>
             <p className="text-xs text-[#55625D] dark:text-[#9BAFA7]">
-              Все записи и дневник восстановления хранятся локально на этом
-              устройстве. Сохраните копию в JSON при смене телефона.
+              Все записи и дневник восстановления хранятся на этом устройстве.
+              Сохраните копию в JSON при смене телефона. При использовании
+              AI-тренера обезличенные данные о тренировках, боли, сне, стрессе и
+              утренней скованности (без вашего имени) отправляются в Google
+              Gemini.
             </p>
             <div className="flex flex-wrap gap-2">
               <button

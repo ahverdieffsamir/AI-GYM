@@ -1,11 +1,14 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   Loader2,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   AiAnalysisResult,
@@ -26,7 +29,12 @@ import {
 } from '../reportGenerator';
 import { AdaptiveSummary } from '../adaptiveEngine';
 import { createId } from '../storage';
-import { findLibraryImage } from '../exerciseLibrary';
+import { EXERCISE_LIBRARY, findLibraryImage } from '../exerciseLibrary';
+import {
+  ClampedPlanItem,
+  clampProposedExercise,
+  findMatchingPrevious,
+} from '../planSafety';
 
 interface AiCoachViewProps {
   profile: UserProfile;
@@ -36,9 +44,11 @@ interface AiCoachViewProps {
   adaptiveSummary: AdaptiveSummary;
   analysis: AiAnalysisResult | null;
   chatMessages: AiChatMessage[];
+  canRollback: boolean;
   onSaveAnalysis: (analysis: AiAnalysisResult | null) => void;
   onSaveChat: (messages: AiChatMessage[]) => void;
   onApplyProposedPlan: (nextPlan: Exercise[]) => void;
+  onRollbackPlan: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -57,15 +67,18 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
   adaptiveSummary,
   analysis,
   chatMessages,
+  canRollback,
   onSaveAnalysis,
   onSaveChat,
   onApplyProposedPlan,
+  onRollbackPlan,
   onNotify,
 }) => {
   const [period, setPeriod] = useState<ReportPeriod>('7');
   const [extraQuestion, setExtraQuestion] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const [showDiffModal, setShowDiffModal] = useState(false);
 
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
@@ -91,10 +104,73 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
     );
   }, [sessions, exercises, profile, period, adaptiveSummary, wellness]);
 
+  const periodSummary = useMemo(() => {
+    return computeSummary(sessions, period, profile.painThreshold);
+  }, [sessions, period, profile.painThreshold]);
+
   const wellnessText = useMemo(() => {
-    const sum = computeSummary(sessions, period, profile.painThreshold);
-    return formatWellnessForReport(wellness, sum.startDateIso, sum.endDateIso);
-  }, [sessions, period, profile.painThreshold, wellness]);
+    return formatWellnessForReport(
+      wellness,
+      periodSummary.startDateIso,
+      periodSummary.endDateIso
+    );
+  }, [wellness, periodSummary.startDateIso, periodSummary.endDateIso]);
+
+  const safetyPayload = useMemo(() => {
+    const statusMap = new Map<
+      string,
+      { exerciseId?: string; name: string; status: 'REDUCE' | 'HOLD' | 'PROGRESS' | 'SKIPPED' }
+    >();
+    for (const stat of periodSummary.exerciseStats) {
+      statusMap.set(stat.name.toLowerCase(), {
+        exerciseId: stat.exerciseId,
+        name: stat.name,
+        status: stat.statusKey,
+      });
+    }
+    // Also promote exercises flagged by adaptiveEngine PAIN_LIGHTEN to REDUCE
+    for (const s of adaptiveSummary.suggestions) {
+      if (s.kind === 'PAIN_LIGHTEN' && s.exerciseName) {
+        statusMap.set(s.exerciseName.toLowerCase(), {
+          exerciseId: s.exerciseId,
+          name: s.exerciseName,
+          status: 'REDUCE',
+        });
+      }
+    }
+
+    let maxPain = 0;
+    let maxPainDelta = 0;
+    for (const s of periodSummary.sessions) {
+      maxPain = Math.max(maxPain, s.generalPainBefore, s.generalPainAfter);
+      maxPainDelta = Math.max(
+        maxPainDelta,
+        s.generalPainAfter - s.generalPainBefore
+      );
+      for (const r of s.results) {
+        if (!r.skipped) {
+          maxPain = Math.max(maxPain, r.painLevel);
+        }
+      }
+    }
+
+    return {
+      exerciseStatuses: Array.from(statusMap.values()),
+      currentPlan: exercises.map((ex) => ({
+        id: ex.id,
+        name: ex.name,
+        phase: ex.phase === ExercisePhase.TRAINING ? 'TRAINING' : 'LFK',
+        sets: ex.sets,
+        repsOrDuration: ex.repsOrDuration,
+        targetWeightKg: ex.targetWeightKg ?? 0,
+      })),
+      libraryNames: EXERCISE_LIBRARY.map((e) => e.name),
+      safetyMetrics: {
+        maxPain,
+        maxPainDelta,
+      },
+    };
+  }, [periodSummary, adaptiveSummary.suggestions, exercises]);
 
   const runAnalysis = async () => {
     setAnalyzing(true);
@@ -107,6 +183,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
           reportText: contextReport,
           wellnessSummary: wellnessText,
           extraQuestion: extraQuestion.trim() || undefined,
+          ...safetyPayload,
         }),
       });
       const data = await resp.json().catch(() => ({}));
@@ -130,25 +207,63 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
     }
   };
 
-  const applyPlan = () => {
-    if (!analysis?.proposedPlan?.length) return;
-    const mapped: Exercise[] = analysis.proposedPlan.map((item) => ({
-      id: createId(),
-      name: item.name,
+  const planDiff = useMemo(() => {
+    const items = analysis?.proposedPlan ?? [];
+    const matchedIds = new Set<string>();
+    const rows: {
+      before?: Exercise;
+      after: ClampedPlanItem;
+    }[] = items.map((item) => {
+      const prev = findMatchingPrevious(item, exercises);
+      if (prev) matchedIds.add(prev.id);
+      const clamped = clampProposedExercise(
+        {
+          sourceId: item.sourceId ?? prev?.id,
+          name: item.name,
+          phase: item.phase === 'TRAINING' ? 'TRAINING' : 'LFK',
+          sets: item.sets,
+          repsOrDuration: item.repsOrDuration,
+          targetWeightKg: item.targetWeightKg,
+          notes: item.notes,
+          changeReason: item.changeReason,
+          custom: item.custom,
+        },
+        prev
+          ? {
+              sets: prev.sets,
+              targetWeightKg: prev.targetWeightKg,
+              repsOrDuration: prev.repsOrDuration,
+              phase: prev.phase,
+            }
+          : undefined
+      );
+      return { before: prev, after: clamped };
+    });
+    const removed = exercises.filter((ex) => !matchedIds.has(ex.id));
+    return { rows, removed };
+  }, [analysis?.proposedPlan, exercises]);
+
+  const confirmApplyPlan = () => {
+    if (planDiff.rows.length === 0) return;
+    const mapped: Exercise[] = planDiff.rows.map(({ before, after }) => ({
+      id: before?.id ?? createId(),
+      name: after.name,
       phase:
-        item.phase === 'TRAINING'
+        after.phase === 'TRAINING'
           ? ExercisePhase.TRAINING
           : ExercisePhase.LFK,
-      sets: Math.max(1, Math.min(20, Math.round(item.sets || 3))),
-      repsOrDuration: item.repsOrDuration || '10 раз',
+      sets: after.sets,
+      repsOrDuration: after.repsOrDuration,
       targetWeightKg:
-        item.targetWeightKg && item.targetWeightKg > 0
-          ? item.targetWeightKg
+        after.targetWeightKg && after.targetWeightKg > 0
+          ? after.targetWeightKg
           : undefined,
-      notes: item.notes || '',
-      schedule: 'ANY',
-      imageUrl: findLibraryImage(item.name),
+      notes: after.notes || '',
+      schedule: before?.schedule ?? 'ANY',
+      focusArea: before?.focusArea,
+      imageUrl: before?.imageUrl ?? findLibraryImage(after.name),
     }));
+    setShowDiffModal(false);
     onApplyProposedPlan(mapped);
   };
 
@@ -291,6 +406,13 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
                 <span>{analyzeError}</span>
               </div>
             )}
+
+            <p className="text-[11px] leading-relaxed text-[#55625D] dark:text-[#9BAFA7]">
+              При запуске разбора или отправке сообщения в чат данные о
+              тренировках, уровне боли, сне, стрессе и утренней скованности (без
+              вашего имени) отправляются в Google Gemini для формирования
+              ответа.
+            </p>
           </section>
 
           {analysis && (
@@ -353,14 +475,26 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
                     <h3 className="text-sm font-semibold text-[#16201C] dark:text-[#EBF2EF]">
                       Предложенный план ({analysis.proposedPlan.length} упр.)
                     </h3>
-                    <button
-                      type="button"
-                      onClick={applyPlan}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1F6F5C] px-4 text-xs font-semibold text-white hover:bg-[#185849] dark:bg-[#43B398] dark:text-[#0F1614]"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Применить план
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canRollback && (
+                        <button
+                          type="button"
+                          onClick={onRollbackPlan}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E0E7E4] bg-[#F8FAF9] px-3 text-xs font-medium text-[#16201C] hover:bg-white dark:border-[#263530] dark:bg-[#0F1614] dark:text-[#EBF2EF]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Откатить
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowDiffModal(true)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1F6F5C] px-4 text-xs font-semibold text-white hover:bg-[#185849] dark:bg-[#43B398] dark:text-[#0F1614]"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Применить план
+                      </button>
+                    </div>
                   </div>
 
                   <div className="divide-y divide-[#EDF1EF] dark:divide-[#263530]">
@@ -497,6 +631,126 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
           </form>
         </section>
       </div>
+      {showDiffModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#0F1614]/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={() => setShowDiffModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="plan-diff-title"
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-t-3xl bg-white dark:bg-[#17211E] sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#EDF1EF] px-5 py-4 dark:border-[#263530]">
+              <div>
+                <h2
+                  id="plan-diff-title"
+                  className="text-lg font-bold text-[#16201C] dark:text-[#EBF2EF]"
+                >
+                  Сравнение плана: было → стало
+                </h2>
+                <p className="text-xs text-[#55625D] dark:text-[#9BAFA7]">
+                  Проверьте изменения. Предыдущий план сохранится для отката.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDiffModal(false)}
+                aria-label="Закрыть"
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[#55625D] hover:bg-[#F4F7F6] dark:text-[#9BAFA7] dark:hover:bg-[#22302B]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto px-5 py-4">
+              {planDiff.rows.map(({ before, after }, idx) => (
+                <div
+                  key={`${after.name}-${idx}`}
+                  className="rounded-xl border border-[#E0E7E4] bg-[#F8FAF9] p-3 text-xs dark:border-[#263530] dark:bg-[#0F1614]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-[#16201C] dark:text-[#EBF2EF]">
+                      {after.name}
+                      {after.custom ? (
+                        <span className="ml-2 text-[11px] font-medium text-[#9A5B13] dark:text-[#E7A855]">
+                          custom
+                        </span>
+                      ) : null}
+                    </p>
+                    <span className="text-[11px] font-medium text-[#55625D] dark:text-[#9BAFA7]">
+                      {before ? 'Изменение' : 'Новое упражнение'}
+                    </span>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono tabular-nums">
+                    <span className="text-[#55625D] dark:text-[#9BAFA7]">
+                      {before
+                        ? `${PHASE_LABEL[before.phase]} · ${before.sets} × ${before.repsOrDuration}${
+                            before.targetWeightKg ? ` · ${before.targetWeightKg} кг` : ''
+                          }`
+                        : 'Не было в плане'}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-[#1F6F5C] dark:text-[#43B398]" />
+                    <span className="font-semibold text-[#16201C] dark:text-[#EBF2EF]">
+                      {PHASE_LABEL[
+                        after.phase === 'TRAINING'
+                          ? ExercisePhase.TRAINING
+                          : ExercisePhase.LFK
+                      ]}{' '}
+                      · {after.sets} × {after.repsOrDuration}
+                      {after.targetWeightKg ? ` · ${after.targetWeightKg} кг` : ''}
+                    </span>
+                  </div>
+
+                  {after.changeReason && (
+                    <p className="mt-1 text-[#1F6F5C] dark:text-[#43B398]">
+                      {after.changeReason}
+                    </p>
+                  )}
+                  {after.adjustments.length > 0 && (
+                    <p className="mt-1 text-[#9A5B13] dark:text-[#E7A855]">
+                      Сработали ограничения безопасности:{' '}
+                      {after.adjustments.join('; ')}
+                    </p>
+                  )}
+                </div>
+              ))}
+
+              {planDiff.removed.length > 0 && (
+                <div className="rounded-xl border border-[#B3261E]/30 bg-[#B3261E]/6 p-3 text-xs text-[#7D1A14] dark:border-[#F07167]/35 dark:bg-[#B3261E]/18 dark:text-[#F5B0AB]">
+                  <p className="font-semibold">
+                    Будут убраны из текущего плана ({planDiff.removed.length}):
+                  </p>
+                  <p className="mt-1">
+                    {planDiff.removed.map((r) => r.name).join(', ')}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[#EDF1EF] px-5 py-4 dark:border-[#263530]">
+              <button
+                type="button"
+                onClick={() => setShowDiffModal(false)}
+                className="min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium text-[#55625D] hover:bg-[#F4F7F6] dark:text-[#9BAFA7] dark:hover:bg-[#22302B]"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={confirmApplyPlan}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#1F6F5C] px-5 py-2 text-sm font-semibold text-white hover:bg-[#185849] dark:bg-[#43B398] dark:text-[#0F1614]"
+              >
+                <Check className="h-4 w-4" />
+                Применить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

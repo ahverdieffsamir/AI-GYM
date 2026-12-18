@@ -36,6 +36,7 @@ import {
   saveAdaptiveState,
 } from './adaptiveEngine';
 import {
+  clearPreviousExercises,
   clearWorkoutDraft,
   createBackupJson,
   createId,
@@ -44,6 +45,7 @@ import {
   loadAiAnalysis,
   loadAiChat,
   loadExercises,
+  loadPreviousExercises,
   loadProfile,
   loadSessions,
   loadWellnessEntries,
@@ -52,6 +54,7 @@ import {
   saveAiAnalysis,
   saveAiChat,
   saveExercises,
+  savePreviousExercises,
   saveProfile,
   saveSessions,
   saveWellnessEntries,
@@ -101,6 +104,9 @@ export default function App() {
   const [showGuidedPlayer, setShowGuidedPlayer] = useState(false);
 
   const [exercises, setExercises] = useState<Exercise[]>(() => loadExercises());
+  const [previousExercises, setPreviousExercises] = useState<Exercise[] | null>(
+    () => loadPreviousExercises()
+  );
   const [sessions, setSessions] = useState<WorkoutSession[]>(() =>
     loadSessions()
   );
@@ -538,9 +544,25 @@ export default function App() {
     updateExercises(next);
   };
 
+  const saveSnapshotBeforeReplace = (current: Exercise[]) => {
+    if (current.length > 0) {
+      setPreviousExercises(current);
+      savePreviousExercises(current);
+    }
+  };
+
   const handleReplacePlan = (next: Exercise[]) => {
+    saveSnapshotBeforeReplace(exercises);
     updateExercises(next);
-    showToast(`План обновлён (${next.length} упр.)`);
+    showToast(`План обновлён (${next.length} упр.) — можно откатить`);
+  };
+
+  const handleRollbackPlan = () => {
+    if (!previousExercises || previousExercises.length === 0) return;
+    updateExercises(previousExercises);
+    setPreviousExercises(null);
+    clearPreviousExercises();
+    showToast('Предыдущий план восстановлен');
   };
 
   const handleAppendPlan = (items: Exercise[]) => {
@@ -554,6 +576,7 @@ export default function App() {
   ) => {
     const items = instantiateTemplate(template);
     if (mode === 'replace') {
+      saveSnapshotBeforeReplace(exercises);
       updateExercises(items);
       showToast(`Загружен набор «${template.title}»`);
     } else {
@@ -778,6 +801,8 @@ export default function App() {
             onReplacePlan={handleReplacePlan}
             onAppendPlan={handleAppendPlan}
             onApplyTemplate={handleApplyTemplate}
+            canRollback={Boolean(previousExercises && previousExercises.length > 0)}
+            onRollbackPlan={handleRollbackPlan}
           />
         )}
 
@@ -820,12 +845,14 @@ export default function App() {
             adaptiveSummary={adaptiveSummary}
             analysis={aiAnalysis}
             chatMessages={aiChat}
+            canRollback={Boolean(previousExercises && previousExercises.length > 0)}
             onSaveAnalysis={handleSaveAiAnalysis}
             onSaveChat={handleSaveAiChat}
             onApplyProposedPlan={(nextPlan) => {
               handleReplacePlan(nextPlan);
               setActiveTab(AppTab.PLAN);
             }}
+            onRollbackPlan={handleRollbackPlan}
             onNotify={showToast}
           />
         )}

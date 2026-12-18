@@ -280,6 +280,36 @@ export function saveExercises(exercises: Exercise[]): void {
   }
 }
 
+const KEY_PREV_EXERCISES = 'lfk_app_prev_exercises_v1';
+
+export function loadPreviousExercises(): Exercise[] | null {
+  try {
+    const raw = localStorage.getItem(KEY_PREV_EXERCISES);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function savePreviousExercises(exercises: Exercise[]): void {
+  try {
+    localStorage.setItem(KEY_PREV_EXERCISES, JSON.stringify(exercises));
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearPreviousExercises(): void {
+  try {
+    localStorage.removeItem(KEY_PREV_EXERCISES);
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadSessions(): WorkoutSession[] {
   try {
     const raw = localStorage.getItem(KEY_SESSIONS);

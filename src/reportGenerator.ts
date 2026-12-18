@@ -313,9 +313,6 @@ export function generateReport(
 
   if (options.includeProfile) {
     lines.push('[ПРОФИЛЬ И ОГРАНИЧЕНИЯ]');
-    if (profile.name.trim()) {
-      lines.push(`Пользователь: ${profile.name.trim()}`);
-    }
     lines.push(`Основная зона: ${FOCUS_AREA_LABEL[profile.focusArea]}`);
     lines.push(`Цель: ${profile.weeklyGoal} трен. в неделю`);
     lines.push(`Личный порог тревожной боли: ${profile.painThreshold} / 10`);

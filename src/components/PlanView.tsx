@@ -6,6 +6,7 @@ import {
   Layers,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -33,6 +34,8 @@ interface PlanViewProps {
   onReplacePlan: (next: Exercise[]) => void;
   onAppendPlan: (items: Exercise[]) => void;
   onApplyTemplate: (template: PlanTemplate, mode: 'replace' | 'append') => void;
+  canRollback?: boolean;
+  onRollbackPlan?: () => void;
 }
 
 type PhaseFilter = 'ALL' | ExercisePhase;
@@ -57,6 +60,8 @@ export const PlanView: React.FC<PlanViewProps> = ({
   onReplacePlan,
   onAppendPlan,
   onApplyTemplate,
+  canRollback = false,
+  onRollbackPlan,
 }) => {
   const [subView, setSubView] = useState<PlanSubView>('PLAN');
   const [filter, setFilter] = useState<PhaseFilter>('ALL');
@@ -100,6 +105,16 @@ export const PlanView: React.FC<PlanViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canRollback && onRollbackPlan && (
+            <button
+              type="button"
+              onClick={onRollbackPlan}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1F6F5C]/35 bg-[#1F6F5C]/8 px-4 py-2 text-sm font-medium text-[#1F6F5C] transition-colors hover:bg-[#1F6F5C]/15 dark:border-[#43B398]/40 dark:bg-[#43B398]/12 dark:text-[#43B398] whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Откатить
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowTemplates(true)}

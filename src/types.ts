@@ -136,6 +136,7 @@ export interface MediaRecordMeta {
 }
 
 export interface ProposedPlanExercise {
+  sourceId?: string;
   name: string;
   phase: 'LFK' | 'TRAINING';
   sets: number;
@@ -143,6 +144,7 @@ export interface ProposedPlanExercise {
   targetWeightKg?: number;
   notes: string;
   changeReason: string;
+  custom?: boolean;
 }
 
 export interface AiAnalysisResult {
