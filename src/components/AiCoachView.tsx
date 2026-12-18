@@ -145,7 +145,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
       .sort((a, b) =>
         `${b.dateIso} ${b.timeIso}`.localeCompare(`${a.dateIso} ${a.timeIso}`)
       )
-      .slice(0, 20)
+      .slice(0, 40)
       .map((s) => ({
         dateIso: s.dateIso,
         timeIso: s.timeIso,
@@ -174,6 +174,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
       recentSessions,
       focusArea: profile.focusArea,
       limitations: profile.limitations,
+      movementRestrictions: profile.movementRestrictions ?? [],
       painThreshold: profile.painThreshold,
     };
   }, [
@@ -183,6 +184,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
     sessions,
     profile.focusArea,
     profile.limitations,
+    profile.movementRestrictions,
     profile.painThreshold,
   ]);
 
@@ -258,7 +260,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
   }, [analysis?.proposedPlan, exercises]);
 
   const confirmApplyPlan = () => {
-    if (planDiff.rows.length === 0) return;
+    if (analysis?.hardStop || planDiff.rows.length === 0) return;
     const mapped: Exercise[] = planDiff.rows.map(({ before, after }) => ({
       id: before?.id ?? createId(),
       name: after.name,
@@ -460,6 +462,29 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
                 </div>
               </div>
 
+              {analysis.hardStop && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[#B3261E]/40 bg-[#B3261E]/12 p-3.5 text-sm text-[#7D1A14] dark:border-[#F07167]/50 dark:bg-[#B3261E]/25 dark:text-[#F5B0AB]">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">
+                      План остановлен из-за тревожных симптомов
+                    </p>
+                    <p className="text-xs sm:text-sm">
+                      Применение нового плана скрыто. Пожалуйста, прекратите
+                      занятия и обратитесь к врачу (при острых симптомах —
+                      позвоните 112).
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!analysis.hardStop && analysis.strictReliefMode && (
+                <div className="rounded-xl bg-[#9A5B13]/10 px-3.5 py-2.5 text-xs font-medium text-[#7B470D] dark:bg-[#E7A855]/15 dark:text-[#F0C17F]">
+                  Щадящий режим: из-за высокой боли или отсутствия недавней
+                  истории повышение нагрузки заблокировано.
+                </div>
+              )}
+
               {analysis.warnings?.length > 0 && (
                 <div className="space-y-1.5 rounded-xl bg-[#B3261E]/8 p-3.5 text-sm text-[#7D1A14] dark:bg-[#B3261E]/20 dark:text-[#F5B0AB]">
                   <p className="text-xs font-semibold">Обратите внимание</p>
@@ -484,7 +509,7 @@ export const AiCoachView: React.FC<AiCoachViewProps> = ({
                 </div>
               )}
 
-              {analysis.proposedPlan?.length > 0 && (
+              {!analysis.hardStop && analysis.proposedPlan?.length > 0 && (
                 <div className="space-y-3 border-t border-[#EDF1EF] pt-4 dark:border-[#263530]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-[#16201C] dark:text-[#EBF2EF]">

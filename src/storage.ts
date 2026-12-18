@@ -6,6 +6,7 @@ import {
   ExercisePhase,
   ExerciseSchedule,
   FocusArea,
+  MovementRestriction,
   ThemeMode,
   UserProfile,
   WellnessEntry,
@@ -39,6 +40,17 @@ const VALID_SCHEDULES: ExerciseSchedule[] = [
 
 const VALID_THEMES: ThemeMode[] = ['auto', 'light', 'dark'];
 
+const VALID_RESTRICTIONS: MovementRestriction[] = [
+  'HERNIATION_PROTRUSION',
+  'HYPERTENSION',
+  'OSTEOPOROSIS',
+  'PREGNANCY',
+  'NO_TWISTS',
+  'NO_IMPACT',
+  'NO_DEEP_SQUATS',
+  'NO_OVERHEAD',
+];
+
 export function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -67,6 +79,7 @@ export function defaultProfile(): UserProfile {
     painThreshold: 5,
     defaultRestSeconds: 60,
     limitations: '',
+    movementRestrictions: [],
     onboardingDone: false,
     themeMode: 'auto',
     dayStartHour: 7,
@@ -115,6 +128,15 @@ function normalizeProfile(obj: Record<string, unknown> | null | undefined): User
       : base.defaultRestSeconds,
     limitations:
       typeof obj.limitations === 'string' ? obj.limitations : base.limitations,
+    movementRestrictions: Array.isArray(obj.movementRestrictions)
+      ? Array.from(
+          new Set(
+            obj.movementRestrictions.filter((r): r is MovementRestriction =>
+              VALID_RESTRICTIONS.includes(r as MovementRestriction)
+            )
+          )
+        )
+      : [],
     onboardingDone: Boolean(obj.onboardingDone),
     themeMode: VALID_THEMES.includes(obj.themeMode as ThemeMode)
       ? (obj.themeMode as ThemeMode)

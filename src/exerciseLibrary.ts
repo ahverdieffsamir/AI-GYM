@@ -164,7 +164,7 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Смещение таза назад или вперёд.',
     ],
     contraindications: ['SHOULDER'],
-    movementTags: ['plank', 'side_plank', 'shoulder_support', 'core_lateral'],
+    movementTags: ['plank', 'side_plank', 'shoulder_support', 'core_lateral', 'isometric_hold'],
   },
   {
     id: 'lib-heel-slides',
@@ -209,7 +209,7 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Напряжение спины и шеи вместо бедра.',
     ],
     contraindications: [],
-    movementTags: ['knee_iso', 'seated'],
+    movementTags: ['knee_iso', 'seated', 'isometric_hold'],
   },
   {
     id: 'lib-wall-sit',
@@ -231,7 +231,7 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
       'Упор руками в бёдра.',
     ],
     contraindications: [],
-    movementTags: ['squat', 'knee_load', 'deep_knee'],
+    movementTags: ['squat', 'knee_load', 'deep_knee', 'isometric_hold'],
   },
   {
     id: 'lib-pendulum',

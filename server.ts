@@ -6,6 +6,7 @@ import { GoogleGenAI } from '@google/genai';
 import { EXERCISE_LIBRARY } from './src/exerciseLibrary.ts';
 import {
   applyHardSafetyRules,
+  buildHardStopAnalysis,
   buildRedFlagResponse,
   computeServerReduceStatuses,
   computeServerSafetyMetrics,
@@ -15,6 +16,7 @@ import {
   sanitizeCurrentPlan,
   sanitizeExerciseStatuses,
   sanitizeFocusArea,
+  sanitizeMovementRestrictions,
   sanitizeRecentSessions,
   validateAnalysisPayload,
 } from './src/serverSafety.ts';
@@ -235,7 +237,21 @@ function stripSchemaBounds(node: unknown): unknown {
   return out;
 }
 
+const ANALYZE_SCHEMA_STRICT = {
+  ...ANALYZE_SCHEMA,
+  properties: {
+    ...ANALYZE_SCHEMA.properties,
+    proposedPlan: {
+      ...ANALYZE_SCHEMA.properties.proposedPlan,
+      minItems: 1,
+      description:
+        'Облегчённый щадящий план упражнений (от 1 до 7 упражнений).',
+    },
+  },
+};
+
 const ANALYZE_SCHEMA_BASIC = stripSchemaBounds(ANALYZE_SCHEMA);
+const ANALYZE_SCHEMA_STRICT_BASIC = stripSchemaBounds(ANALYZE_SCHEMA_STRICT);
 let schemaBoundsUnsupported = false;
 
 function isSchemaBoundsError(err: unknown): boolean {
@@ -268,6 +284,7 @@ async function startServer() {
         recentSessions,
         focusArea,
         limitations,
+        movementRestrictions,
         painThreshold,
       } = req.body ?? {};
       if (typeof reportText !== 'string' || !reportText.trim()) {
@@ -279,11 +296,32 @@ async function startServer() {
       const clientStatuses = sanitizeExerciseStatuses(exerciseStatuses);
       const safeRecentSessions = sanitizeRecentSessions(recentSessions);
       const safeFocusArea = sanitizeFocusArea(focusArea);
+      const safeMovementRestrictions =
+        sanitizeMovementRestrictions(movementRestrictions);
       const safeLimitations =
         typeof limitations === 'string' ? limitations.slice(0, 1000) : '';
       const serverLibraryNames = EXERCISE_LIBRARY.map((e) => e.name);
 
+      const extraQuestionStr =
+        typeof extraQuestion === 'string' ? extraQuestion.slice(0, 1000) : '';
+      const redFlagMatches = Array.from(
+        new Set([
+          ...detectUserRedFlags(extraQuestionStr),
+          ...detectRedFlagsInRecentSessions(safeRecentSessions),
+        ])
+      );
+
+      // hardStop: immediately return explanation + 112/doctor call, empty proposedPlan
+      if (redFlagMatches.length > 0) {
+        res.json({
+          analysis: buildHardStopAnalysis(redFlagMatches),
+          analyzedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
       // Recompute safety metrics and REDUCE statuses on server (do NOT trust client safetyMetrics)
+      const hasRecentSessions = safeRecentSessions.length > 0;
       const serverMetrics = computeServerSafetyMetrics(safeRecentSessions);
       const serverReduceStatuses = computeServerReduceStatuses(
         safeRecentSessions,
@@ -299,19 +337,9 @@ async function startServer() {
         ),
       ];
 
-      const extraQuestionStr =
-        typeof extraQuestion === 'string' ? extraQuestion.slice(0, 1000) : '';
-      const redFlagMatches = Array.from(
-        new Set([
-          ...detectUserRedFlags(extraQuestionStr),
-          ...detectRedFlagsInRecentSessions(safeRecentSessions),
-        ])
-      );
-
-      const strictReliefMode =
-        serverMetrics.maxPain >= 7 ||
-        serverMetrics.maxPainDelta >= 3 ||
-        redFlagMatches.length > 0;
+      const highPainMode =
+        serverMetrics.maxPain >= 7 || serverMetrics.maxPainDelta >= 3;
+      const strictReliefMode = highPainMode || !hasRecentSessions;
 
       const ai = getAiClient();
       const currentPlanBlock =
@@ -366,9 +394,16 @@ async function startServer() {
         .join('\n');
 
       const runAnalyzeInteraction = async (promptText: string) => {
-        const activeSchema = schemaBoundsUnsupported
-          ? ANALYZE_SCHEMA_BASIC
-          : ANALYZE_SCHEMA;
+        const activeSchema = strictReliefMode
+          ? schemaBoundsUnsupported
+            ? ANALYZE_SCHEMA_STRICT_BASIC
+            : ANALYZE_SCHEMA_STRICT
+          : schemaBoundsUnsupported
+            ? ANALYZE_SCHEMA_BASIC
+            : ANALYZE_SCHEMA;
+        const fallbackBasicSchema = strictReliefMode
+          ? ANALYZE_SCHEMA_STRICT_BASIC
+          : ANALYZE_SCHEMA_BASIC;
         try {
           return await ai.interactions.create({
             model: 'gemini-helium',
@@ -395,7 +430,7 @@ async function startServer() {
               response_format: {
                 type: 'text',
                 mime_type: 'application/json',
-                schema: ANALYZE_SCHEMA_BASIC,
+                schema: fallbackBasicSchema,
               },
               generation_config: { thinking_level: 'medium' },
               store: false,
@@ -433,7 +468,9 @@ async function startServer() {
         }
       }
 
-      const validated = validateAnalysisPayload(parsed);
+      const validated = validateAnalysisPayload(parsed, {
+        minExercises: strictReliefMode ? 1 : 4,
+      });
       if (!validated.ok) {
         res.status(502).json({ error: validated.reason });
         return;
@@ -448,8 +485,10 @@ async function startServer() {
         {
           focusArea: safeFocusArea,
           limitations: safeLimitations,
+          movementRestrictions: safeMovementRestrictions,
           library: EXERCISE_LIBRARY,
           redFlagMatches,
+          hasRecentSessions,
         }
       );
 

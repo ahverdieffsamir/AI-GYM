@@ -46,6 +46,27 @@ export interface ReminderSettings {
   days: number[]; // 1=Mon .. 7=Sun
 }
 
+export type MovementRestriction =
+  | 'HERNIATION_PROTRUSION'
+  | 'HYPERTENSION'
+  | 'OSTEOPOROSIS'
+  | 'PREGNANCY'
+  | 'NO_TWISTS'
+  | 'NO_IMPACT'
+  | 'NO_DEEP_SQUATS'
+  | 'NO_OVERHEAD';
+
+export const MOVEMENT_RESTRICTION_LABEL: Record<MovementRestriction, string> = {
+  HERNIATION_PROTRUSION: 'Грыжа / протрузия позвоночника',
+  HYPERTENSION: 'Гипертония / повышенное давление',
+  OSTEOPOROSIS: 'Остеопороз',
+  PREGNANCY: 'Беременность',
+  NO_TWISTS: 'Запрет на скручивания',
+  NO_IMPACT: 'Запрет на прыжки и ударную нагрузку',
+  NO_DEEP_SQUATS: 'Запрет на глубокие приседания',
+  NO_OVERHEAD: 'Запрет на подъёмы рук над головой',
+};
+
 export interface UserProfile {
   name: string;
   focusArea: FocusArea;
@@ -53,6 +74,7 @@ export interface UserProfile {
   painThreshold: number;
   defaultRestSeconds: number;
   limitations: string;
+  movementRestrictions?: MovementRestriction[];
   onboardingDone: boolean;
   themeMode: ThemeMode;
   dayStartHour: number;
@@ -154,6 +176,8 @@ export interface AiAnalysisResult {
   warnings: string[];
   recommendations: string[];
   proposedPlan: ProposedPlanExercise[];
+  hardStop?: boolean;
+  strictReliefMode?: boolean;
   analyzedAt?: string;
 }
 

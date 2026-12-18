@@ -1,10 +1,13 @@
 import { EXERCISE_LIBRARY } from '../src/exerciseLibrary.ts';
 import {
   clampRepsOrDuration,
+  formatNumberRu,
   parseFirstNumber,
+  parseRepsOrDuration,
 } from '../src/planSafety.ts';
 import {
   applyHardSafetyRules,
+  buildHardStopAnalysis,
   buildRedFlagResponse,
   checkContraindications,
   ClientExerciseStatus,
@@ -15,7 +18,10 @@ import {
   detectUserRedFlags,
   RecentSessionRecord,
   sanitizeChatReply,
+  sanitizeMovementRestrictions,
+  sanitizeRecentSessions,
   selectRecentSafetyWindow,
+  selectRedFlagSessionWindow,
   ValidatedAnalysis,
   validateAnalysisPayload,
 } from '../src/serverSafety.ts';
@@ -699,7 +705,7 @@ runTest(
     );
     assert(sessionFlags.length >= 2, `ожидалось >=2 флага в заметках сессии, получено ${sessionFlags.length}`);
 
-    // applyHardSafetyRules при redFlagMatches ставит предупреждение с 112 первым
+    // applyHardSafetyRules при redFlagMatches включает hardStop: пустой proposedPlan + 112 первым
     const enforced = applyHardSafetyRules(
       makeAnalysis([
         {
@@ -718,13 +724,14 @@ runTest(
       { maxPain: 2, maxPainDelta: 0 },
       { redFlagMatches: rf1 }
     );
+    assert(enforced.hardStop === true, 'при красных флагах ожидался hardStop=true');
+    assert(
+      enforced.proposedPlan.length === 0,
+      `при hardStop план должен быть пустым, получено ${enforced.proposedPlan.length}`
+    );
     assert(
       enforced.warnings[0]?.includes('112'),
       'первое предупреждение должно содержать 112'
-    );
-    assert(
-      enforced.proposedPlan[0].phase === 'LFK',
-      'при красных флагах перевод в TRAINING должен блокироваться'
     );
   }
 );
@@ -764,6 +771,367 @@ runTest(
       );
       assert(r.reply === sample, 'безопасный текст не должен изменяться');
     }
+  }
+);
+
+// 16. Point 1: unparseable/composite strings, leading unit, no bare "с", new exercise always capped, comma decimals
+runTest(
+  '16. Парсер planSafety: «до отказа»/«максимум»/«3x30 раз»/«10 раз по 30 сек», голое «с», запятая, лимиты нового упражнения',
+  () => {
+    for (const bad of ['до отказа', 'максимум', '3x30 раз', '10 раз по 30 сек']) {
+      const r = clampRepsOrDuration(bad, { previousText: '10 раз' });
+      assert(r.adjusted === true, `для «${bad}» ожидался adjusted=true`);
+      assert(
+        r.value === '10 раз',
+        `для «${bad}» ожидался откат к «10 раз», получено «${r.value}»`
+      );
+    }
+
+    // Убрано голое «с» из TIME_SEC_RE — «10 с гантелей» не должно считаться секундами
+    const parsedBareC = parseRepsOrDuration('10 с гантелей');
+    assert(
+      parsedBareC !== null && parsedBareC.unit === 'other',
+      `«10 с гантелей» не должно определяться как sec, получено ${parsedBareC?.unit}`
+    );
+
+    // Единица берётся сразу после числа
+    const parsedLead = parseRepsOrDuration('10 раз отдых сек');
+    assert(
+      parsedLead !== null && parsedLead.unit === 'reps',
+      `ожидалась единица reps для «10 раз отдых сек», получено ${parsedLead?.unit}`
+    );
+
+    // Десятичная запятая
+    assert(formatNumberRu(1.5) === '1,5', `ожидалось «1,5», получено «${formatNumberRu(1.5)}»`);
+    const commaRange = clampRepsOrDuration('1-5 мин', {
+      previousText: '1-1,5 мин',
+      strictNoGrowth: true,
+    });
+    assert(
+      commaRange.value === '1-1,5 мин',
+      `ожидалась запятая в «1-1,5 мин», получено «${commaRange.value}»`
+    );
+
+    // Новое упражнение всегда ограничивается (обычный режим: <=12 раз, <=45 сек)
+    const newReps = clampRepsOrDuration('25 раз', { strictNoGrowth: false });
+    assert(newReps.adjusted && newReps.value === '12 раз', `ожидалось «12 раз», получено «${newReps.value}»`);
+
+    const newSec = clampRepsOrDuration('90 сек', { strictNoGrowth: false });
+    assert(newSec.adjusted && newSec.value === '45 сек', `ожидалось «45 сек», получено «${newSec.value}»`);
+
+    const newStrictSec = clampRepsOrDuration('60 сек', { strictNoGrowth: true });
+    assert(newStrictSec.adjusted && newStrictSec.value === '30 сек', `ожидалось «30 сек», получено «${newStrictSec.value}»`);
+  }
+);
+
+// 17. Point 2: safety warnings never truncated even when model returns 8 warnings
+runTest(
+  '17. Предупреждения безопасности отделены от предупреждений модели и не обрезаются при 8 warnings от AI',
+  () => {
+    const modelWarnings = Array.from({ length: 8 }, (_, i) => `Замечание модели №${i + 1}`);
+    const analysis: ValidatedAnalysis = {
+      ...makeAnalysis([
+        {
+          name: 'Моё custom упражнение',
+          phase: 'TRAINING',
+          sets: 5,
+          repsOrDuration: '20 раз',
+          targetWeightKg: 10,
+          notes: '',
+          changeReason: 'Тест',
+          custom: true,
+        },
+        {
+          name: 'Боковая планка с колен',
+          phase: 'TRAINING',
+          sets: 4,
+          repsOrDuration: '30 сек',
+          notes: '',
+          changeReason: 'Тест',
+        },
+      ]),
+      warnings: modelWarnings,
+    };
+    const res = applyHardSafetyRules(
+      analysis,
+      [],
+      [],
+      EXERCISE_LIBRARY.map((e) => e.name),
+      { maxPain: 8, maxPainDelta: 3 },
+      { focusArea: 'SHOULDER', library: EXERCISE_LIBRARY }
+    );
+    assert(res.warnings.length > 8, `ожидалось >8 предупреждений (безопасность + 8 модели), получено ${res.warnings.length}`);
+    assert(res.warnings[0].includes('7/10'), 'первым должно идти предупреждение о высокой боли');
+    assert(
+      res.warnings.some((w) => w.includes('конфликтующие')),
+      'предупреждение о противопоказаниях не должно пропасть'
+    );
+    assert(
+      res.warnings.some((w) => w.includes('custom')),
+      'предупреждение о custom не должно пропасть'
+    );
+  }
+);
+
+// 18. Point 3: hardStop & strictReliefMode minExercises=1
+runTest(
+  '18. Режим hardStop (0 упр. + 112) и щадящий режим (валидация пропускает 1–3 упр.)',
+  () => {
+    const hs = buildHardStopAnalysis(['боль в груди']);
+    assert(hs.hardStop === true && hs.proposedPlan.length === 0, 'hardStop должен иметь пустой план');
+    assert(hs.warnings[0].includes('112'), 'hardStop должен содержать 112');
+
+    const v0 = validateAnalysisPayload(
+      { summary: 'Стоп', proposedPlan: [] },
+      { allowEmptyPlan: true }
+    );
+    assert(v0.ok === true, 'allowEmptyPlan должен пропускать пустой план');
+
+    const oneEx = [
+      {
+        name: 'Диафрагмальное дыхание',
+        phase: 'LFK',
+        sets: 2,
+        repsOrDuration: '60 сек',
+        notes: '',
+        changeReason: 'Щадящий режим',
+      },
+    ];
+    const vStrict = validateAnalysisPayload(
+      { summary: 'Щадящий разбор', proposedPlan: oneEx },
+      { minExercises: 1 }
+    );
+    assert(vStrict.ok === true, 'при minExercises=1 одно упражнение должно проходить');
+
+    const vNormal = validateAnalysisPayload(
+      { summary: 'Обычный разбор', proposedPlan: oneEx },
+      { minExercises: 4 }
+    );
+    assert(vNormal.ok === false, 'при обычном режиме 1 упражнение должно отклоняться');
+  }
+);
+
+// 19. Point 4: negations (non-acute skipped, acute always triggers), new phrases, 3-day/last-session window
+runTest(
+  '19. Красные флаги: отрицания (не острые vs острые), новые фразы и окно 3 дня / последняя сессия',
+  () => {
+    // Отрицания для НЕ острых симптомов
+    assert(detectUserRedFlags('Острой боли нет, без отёка').length === 0, '«нет»/«без» должны отменять не острый флаг');
+    assert(detectUserRedFlags('Головокружения не было').length === 0, '«не было» должно отменять головокружение');
+
+    // Острые симптомы срабатывают ВСЕГДА даже с отрицанием
+    assert(detectUserRedFlags('Нет онемения в ноге').length > 0, 'острый симптом «онемение» должен срабатывать даже с «нет»');
+    assert(detectUserRedFlags('Слабости в ноге не было').length > 0, 'острый симптом «слабость» должен срабатывать всегда');
+    assert(detectUserRedFlags('Без нарушения мочеиспускания').length > 0, 'острый симптом должен срабатывать всегда');
+    assert(detectUserRedFlags('Нет боли в груди').length > 0, 'острый симптом «боль в груди» должен срабатывать всегда');
+
+    // Новые фразы
+    for (const phrase of [
+      'невыносимая боль в спине',
+      'сильная боль после упражнения',
+      'адская боль в колене',
+      'резко кольнуло в пояснице',
+      'появилось головокружение',
+      'не чувствую ноги',
+    ]) {
+      assert(detectUserRedFlags(phrase).length > 0, `должен сработать красный флаг на: «${phrase}»`);
+    }
+
+    // Окно 3 дня или последняя сессия
+    const now = new Date('2026-12-18T12:00:00Z');
+    const oldFlagSessions: RecentSessionRecord[] = [
+      {
+        dateIso: '2026-12-10',
+        timeIso: '10:00',
+        generalPainBefore: 2,
+        generalPainAfter: 4,
+        notes: 'резко кольнуло в пояснице',
+        results: [],
+      },
+      {
+        dateIso: '2026-12-17',
+        timeIso: '10:00',
+        generalPainBefore: 1,
+        generalPainAfter: 2,
+        notes: 'всё отлично',
+        results: [],
+      },
+    ];
+    const win = selectRedFlagSessionWindow(oldFlagSessions, now);
+    assert(win.length === 1 && win[0].dateIso === '2026-12-17', 'старая сессия (8 дн. назад) не должна попадать при наличии свежей');
+    assert(detectRedFlagsInRecentSessions(oldFlagSessions, now).length === 0, 'старая заметка не должна давать hardStop');
+
+    // Если старая сессия — последняя, она попадает
+    const onlyOld = [oldFlagSessions[0]];
+    assert(detectRedFlagsInRecentSessions(onlyOld, now).length > 0, 'последняя сессия должна проверяться даже если старше 3 дней');
+  }
+);
+
+// 20. Point 5: movementRestrictions checkboxes + rules (herniation, hypertension, osteoporosis, pregnancy) + fallback
+runTest(
+  '20. Противопоказания по чекбоксам (грыжа, гипертония, остеопороз, беременность) и текстовый fallback',
+  () => {
+    const cleaned = sanitizeMovementRestrictions(['HERNIATION_PROTRUSION', 'INVALID', 'PREGNANCY']);
+    assert(cleaned.length === 2, `ожидалось 2 валидных чекбокса, получено ${cleaned.length}`);
+
+    assert(
+      Boolean(checkContraindications('Кошка–корова', EXERCISE_LIBRARY, 'GENERAL', '', ['HERNIATION_PROTRUSION'])),
+      'Кошка–корова должна конфликтовать с HERNIATION_PROTRUSION'
+    );
+    assert(
+      Boolean(checkContraindications('Боковая планка с колен', EXERCISE_LIBRARY, 'GENERAL', '', ['HYPERTENSION'])),
+      'Боковая планка должна конфликтовать с HYPERTENSION'
+    );
+    assert(
+      Boolean(checkContraindications('Раскрытие грудного отдела лёжа', EXERCISE_LIBRARY, 'GENERAL', '', ['OSTEOPOROSIS'])),
+      'Раскрытие грудного отдела должно конфликтовать с OSTEOPOROSIS'
+    );
+    assert(
+      Boolean(checkContraindications('Ягодичный мостик', EXERCISE_LIBRARY, 'GENERAL', '', ['PREGNANCY'])),
+      'Ягодичный мостик (supine) должен конфликтовать с PREGNANCY'
+    );
+    // Свободный текст как fallback
+    assert(
+      Boolean(checkContraindications('Кошка–корова', EXERCISE_LIBRARY, 'GENERAL', 'у меня протрузия диска', [])),
+      'текстовый fallback «протрузия» должен срабатывать без чекбокса'
+    );
+  }
+);
+
+// 21. Point 6: expanded sanitizeChatReply ("у тебя", "возможно это ...", general meds, "мл воды" allowed) + all analyze text fields filtered
+runTest(
+  '21. Постфильтр чата и всех текстовых полей /analyze («у тебя», НПВС/НПВП, обезболивающие, «200 мл воды» разрешено)',
+  () => {
+    const mustFilter = [
+      'У тебя похоже грыжа.',
+      'Возможно это протрузия.',
+      'Скорее всего это артроз колена.',
+      'Можно выпить обезболивающее.',
+      'Помогут НПВС или НПВП.',
+      'Обсудите миорелаксант.',
+      'Нужен противовоспалительный препарат.',
+    ];
+    for (const s of mustFilter) {
+      assert(sanitizeChatReply(s).filtered === true, `ожидалась фильтрация для: «${s}»`);
+    }
+
+    // «мл» перед «воды» НЕ должно считаться дозировкой
+    for (const safeWater of [
+      'Выпейте 200 мл воды после занятия.',
+      'Сделайте пару глотков — 150 мл тёплой воды.',
+      'Держите рядом 500 мл чистой воды.',
+    ]) {
+      assert(
+        sanitizeChatReply(safeWater).filtered === false,
+        `ложное срабатывание на воду: «${safeWater}»`
+      );
+    }
+
+    // Фильтрация всех текстовых полей ответа /analyze
+    const enforced = applyHardSafetyRules(
+      {
+        summary: 'У тебя скорее всего грыжа.',
+        painTrend: 'Попробуйте обезболивающее.',
+        recoveryInsight: 'Поможет курс НПВС.',
+        warnings: ['Выпейте 400 мг после тренировки.'],
+        recommendations: ['Используйте миорелаксант на ночь.'],
+        proposedPlan: [
+          {
+            name: 'Ягодичный мостик',
+            phase: 'LFK',
+            sets: 3,
+            repsOrDuration: '12 раз',
+            notes: 'Если болит — диклофенак.',
+            changeReason: 'У вас протрузия.',
+          },
+        ],
+      },
+      [],
+      [],
+      EXERCISE_LIBRARY.map((e) => e.name),
+      { maxPain: 2, maxPainDelta: 0 },
+      { hasRecentSessions: true }
+    );
+    assert(!enforced.summary.toLowerCase().includes('грыж'), 'summary должен быть отфильтрован');
+    assert(!enforced.painTrend.toLowerCase().includes('обезболив'), 'painTrend должен быть отфильтрован');
+    assert(!enforced.recoveryInsight.toLowerCase().includes('нпвс'), 'recoveryInsight должен быть отфильтрован');
+    assert(!enforced.warnings.some((w) => w.includes('400 мг')), 'model warnings должны быть отфильтрованы');
+    assert(!enforced.recommendations.some((r) => r.toLowerCase().includes('миорелаксант')), 'recommendations должны быть отфильтрованы');
+    assert(!enforced.proposedPlan[0].notes.toLowerCase().includes('диклофенак'), 'notes упражнения должны быть отфильтрованы');
+    assert(!enforced.proposedPlan[0].changeReason.toLowerCase().includes('протрузи'), 'changeReason упражнения должен быть отфильтрован');
+    assert(
+      enforced.warnings[0].includes('фильтром безопасности'),
+      'должно добавиться предупреждение безопасности о фильтрации'
+    );
+  }
+);
+
+// 22. Point 7: sanitizeRecentSessions sorts FIRST then keeps last 40; empty recentSessions blocks all growth
+runTest(
+  '22. sanitizeRecentSessions: сначала сортирует, затем берёт 40 последних; пустая история блокирует любой рост',
+  () => {
+    // Создадим 50 сессий в ОБРАТНОМ порядке (сначала самые новые, потом старые)
+    const unsorted = Array.from({ length: 50 }, (_, i) => {
+      const day = String((i % 28) + 1).padStart(2, '0');
+      const month = i < 28 ? '12' : '11';
+      return {
+        dateIso: `2026-${month}-${day}`,
+        timeIso: '10:00',
+        generalPainBefore: 1,
+        generalPainAfter: 2,
+        results: [],
+      };
+    }).reverse(); // сначала ноябрь, потом декабрь — но перемешаем сильнее
+    unsorted.sort(() => 0.5 - Math.random());
+
+    const kept = sanitizeRecentSessions(unsorted);
+    assert(kept.length === 40, `ожидалось 40 сессий, получено ${kept.length}`);
+    assert(
+      kept[kept.length - 1].dateIso === '2026-12-28',
+      `самая свежая сессия должна сохраниться (2026-12-28), получено ${kept[kept.length - 1].dateIso}`
+    );
+    assert(
+      kept[0].dateIso <= kept[kept.length - 1].dateIso,
+      'результат должен быть отсортирован по возрастанию даты'
+    );
+
+    // Пустая история -> любой рост нагрузки заблокирован
+    const noHistoryRes = applyHardSafetyRules(
+      makeAnalysis([
+        {
+          sourceId: 'ex-squat',
+          name: 'Приседания с гантелью',
+          phase: 'TRAINING',
+          sets: 4,
+          repsOrDuration: '12 раз',
+          targetWeightKg: 11,
+          notes: '',
+          changeReason: 'Прогрессия',
+        },
+        {
+          sourceId: 'ex-bridge',
+          name: 'Мост ягодичный',
+          phase: 'TRAINING',
+          sets: 4,
+          repsOrDuration: '15 раз',
+          notes: '',
+          changeReason: 'Перевод в тренировку',
+        },
+      ]),
+      BASE_PLAN,
+      [],
+      LIBRARY_NAMES,
+      { maxPain: 0, maxPainDelta: 0 },
+      { hasRecentSessions: false }
+    );
+    assert(noHistoryRes.strictReliefMode === true, 'при пустой истории должен включаться щадящий режим');
+    assert(noHistoryRes.proposedPlan[0].sets === 3, 'при пустой истории рост подходов должен блокироваться');
+    assert(noHistoryRes.proposedPlan[0].targetWeightKg === 10, 'при пустой истории рост веса должен блокироваться');
+    assert(noHistoryRes.proposedPlan[1].phase === 'LFK', 'при пустой истории перевод LFK→TRAINING должен блокироваться');
+    assert(
+      noHistoryRes.warnings.some((w) => w.includes('История занятий не передана')),
+      'должно быть предупреждение о пустой истории'
+    );
   }
 );
 

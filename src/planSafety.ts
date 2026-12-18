@@ -29,7 +29,10 @@ export const PLAN_LIMITS = {
   MAX_WEIGHT_INCREASE_RATIO: 1.1,
   MAX_REPS_INCREASE_RATIO: 1.2,
   MAX_REPS_INCREASE_ABS: 2,
+  MAX_NEW_REPS: 12,
+  MAX_NEW_SEC: 45,
   MAX_STRICT_NEW_REPS: 10,
+  MAX_STRICT_NEW_SEC: 30,
   MAX_REPS_LENGTH: 40,
   MAX_NAME_LENGTH: 120,
   MAX_NOTES_LENGTH: 300,
@@ -56,6 +59,7 @@ export interface ParsedRepsOrDuration {
   min: number;
   max: number;
   isRange: boolean;
+  hasExtraNumbers: boolean;
   unit: RepsUnit;
   /** Value converted to base unit (seconds for time, raw count for reps/other). */
   minBase: number;
@@ -68,14 +72,25 @@ export interface ParsedRepsOrDuration {
   suffix: string;
 }
 
-const TIME_MIN_RE = /(?<!\p{L})(?:мин|минут[аыу]?|min)(?!\p{L})/iu;
-const TIME_SEC_RE = /(?<!\p{L})(?:сек|секунд[аыу]?|с|sec)(?!\p{L})/iu;
-const REPS_RE = /(?<!\p{L})(?:раз|раза|повт|повтор\p{L}*|reps?)(?!\p{L})/iu;
+const TIME_MIN_RE = /(?<!\p{L})(?:мин\.?|минут[аыу]?|min\.?)(?!\p{L})/iu;
+const TIME_SEC_RE = /(?<!\p{L})(?:сек\.?|секунд[аыу]?|sec\.?)(?!\p{L})/iu;
+const REPS_RE = /(?<!\p{L})(?:раз|раза|повт\.?|повтор\p{L}*|reps?)(?!\p{L})/iu;
+
+const LEADING_MIN_RE = /^\s*(?:мин\.?|минут[аыу]?|min\.?)(?!\p{L})/iu;
+const LEADING_SEC_RE = /^\s*(?:сек\.?|секунд[аыу]?|sec\.?)(?!\p{L})/iu;
+const LEADING_REPS_RE = /^\s*(?:раз|раза|повт\.?|повтор\p{L}*|reps?)(?!\p{L})/iu;
 
 export function detectRepsUnit(text: string): RepsUnit {
   if (TIME_MIN_RE.test(text)) return 'min';
   if (TIME_SEC_RE.test(text)) return 'sec';
   if (REPS_RE.test(text)) return 'reps';
+  return 'other';
+}
+
+function detectLeadingRepsUnit(suffix: string): RepsUnit {
+  if (LEADING_MIN_RE.test(suffix)) return 'min';
+  if (LEADING_SEC_RE.test(suffix)) return 'sec';
+  if (LEADING_REPS_RE.test(suffix)) return 'reps';
   return 'other';
 }
 
@@ -89,10 +104,11 @@ function fromBaseValue(baseValue: number, unit: RepsUnit): number {
   return Math.floor(baseValue + 1e-9);
 }
 
-function formatNumberRu(value: number): string {
-  return Number.isInteger(value)
-    ? String(value)
-    : String(Math.round(value * 10) / 10);
+export function formatNumberRu(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded)
+    ? String(rounded)
+    : String(rounded).replace('.', ',');
 }
 
 export function parseRepsOrDuration(text: string): ParsedRepsOrDuration | null {
@@ -112,14 +128,16 @@ export function parseRepsOrDuration(text: string): ParsedRepsOrDuration | null {
 
   const min = Math.min(first, second);
   const max = Math.max(first, second);
-  const unit = detectRepsUnit(clean);
   const prefix = clean.slice(0, match.index);
   const suffix = clean.slice(match.index + match[0].length);
+  const hasExtraNumbers = /\d/u.test(prefix) || /\d/u.test(suffix);
+  const unit = detectLeadingRepsUnit(suffix);
 
   return {
     min,
     max,
     isRange: hasSecond,
+    hasExtraNumbers,
     unit,
     minBase: toBaseValue(min, unit),
     maxBase: toBaseValue(max, unit),
@@ -145,38 +163,66 @@ export function clampRepsOrDuration(
   const maxLen = PLAN_LIMITS.MAX_REPS_LENGTH;
   const trimmed = proposedText.trim();
   const next = parseRepsOrDuration(trimmed);
-  if (!next) {
-    return { value: trimmed.slice(0, maxLen), adjusted: false };
-  }
 
-  // Brand-new exercise in strict relief mode
-  if (!options.previousText) {
-    if (!options.strictNoGrowth) {
-      return { value: trimmed.slice(0, maxLen), adjusted: false };
+  // If previousText exists and proposed text cannot be safely parsed or has extra numbers ("3x30 раз", "10 раз по 30 сек")
+  if (options.previousText) {
+    if (!next || next.hasExtraNumbers) {
+      return {
+        value: options.previousText.trim().slice(0, maxLen),
+        adjusted: true,
+        reason: 'Нераспознанный или составной формат — сохранено прежнее значение',
+      };
+    }
+  } else {
+    // Brand-new exercise: ALWAYS cap (normal: <=12 reps / <=45 sec; strict: <=10 reps / <=30 sec)
+    if (!next || next.hasExtraNumbers) {
+      const safeDefault = options.strictNoGrowth ? '10 раз' : '10 раз';
+      return {
+        value: safeDefault,
+        adjusted: true,
+        reason: 'Нераспознанный или составной формат — установлено безопасное значение (10 раз)',
+      };
     }
     const maxAllowedBase = isTimeUnit(next.unit)
-      ? (options.strictNewMaxSec ?? 30)
-      : (options.strictNewMaxReps ?? PLAN_LIMITS.MAX_STRICT_NEW_REPS);
+      ? options.strictNoGrowth
+        ? (options.strictNewMaxSec ?? PLAN_LIMITS.MAX_STRICT_NEW_SEC)
+        : PLAN_LIMITS.MAX_NEW_SEC
+      : options.strictNoGrowth
+        ? (options.strictNewMaxReps ?? PLAN_LIMITS.MAX_STRICT_NEW_REPS)
+        : PLAN_LIMITS.MAX_NEW_REPS;
 
     if (next.maxBase <= maxAllowedBase && next.minBase <= maxAllowedBase) {
       return { value: trimmed.slice(0, maxLen), adjusted: false };
     }
-    const cappedMin = Math.min(next.min, fromBaseValue(maxAllowedBase, next.unit));
-    const cappedMax = Math.min(next.max, fromBaseValue(maxAllowedBase, next.unit));
+    const nextMinBase = Math.min(next.minBase, maxAllowedBase);
+    const nextMaxBase = Math.min(next.maxBase, maxAllowedBase);
+    const renderInSec =
+      next.unit === 'min' && Math.max(nextMinBase, nextMaxBase) < 60;
+    const outputUnit: RepsUnit = renderInSec ? 'sec' : next.unit;
+    const cappedMin = fromBaseValue(nextMinBase, outputUnit);
+    const cappedMax = fromBaseValue(nextMaxBase, outputUnit);
     const token = next.isRange
       ? cappedMin === cappedMax
         ? formatNumberRu(cappedMax)
         : `${formatNumberRu(cappedMin)}-${formatNumberRu(cappedMax)}`
       : formatNumberRu(cappedMax);
+    const suffix = renderInSec
+      ? next.suffix.replace(TIME_MIN_RE, 'сек')
+      : next.suffix;
+    const limitLabel = isTimeUnit(next.unit)
+      ? `${formatNumberRu(maxAllowedBase)} сек`
+      : `${formatNumberRu(maxAllowedBase)} раз`;
     return {
-      value: `${next.prefix}${token}${next.suffix}`.slice(0, maxLen).trim(),
+      value: `${next.prefix}${token}${suffix}`.slice(0, maxLen).trim(),
       adjusted: true,
-      reason: `Ограничено для нового упражнения при высокой боли (до ${formatNumberRu(fromBaseValue(maxAllowedBase, next.unit))})`,
+      reason: options.strictNoGrowth
+        ? `Ограничено для нового упражнения при высокой боли (до ${limitLabel})`
+        : `Ограничено для нового упражнения (до ${limitLabel})`,
     };
   }
 
   const prev = parseRepsOrDuration(options.previousText);
-  if (!prev || prev.maxBase <= 0) {
+  if (!prev || prev.hasExtraNumbers || prev.maxBase <= 0) {
     return { value: trimmed.slice(0, maxLen), adjusted: false };
   }
 
@@ -191,7 +237,6 @@ export function clampRepsOrDuration(
         reason: 'Смена единиц измерения заблокирована в щадящем режиме',
       };
     }
-    // Keep conservative fallback: return previous format if switching reps -> time without control
     return {
       value: options.previousText.trim().slice(0, maxLen),
       adjusted: true,
@@ -211,7 +256,6 @@ export function clampRepsOrDuration(
     );
   }
 
-  // Also cap min bound when strictNoGrowth is active or when min exceeds maxAllowedBase
   const maxMinAllowedBase = options.strictNoGrowth
     ? prev.minBase
     : maxAllowedBase;
@@ -422,16 +466,14 @@ export function clampProposedExercise(
     );
   }
 
-  // Cap reps/duration growth (both bounds of ranges + unit conversion sec/min)
-  if (previous) {
-    const repsCheck = clampRepsOrDuration(reps, {
-      previousText: previous.repsOrDuration,
-      strictNoGrowth: false,
-    });
-    if (repsCheck.adjusted) {
-      reps = repsCheck.value;
-      if (repsCheck.reason) adjustments.push(repsCheck.reason);
-    }
+  // Cap reps/duration growth (existing) or safe starting cap (new: <=12 reps / <=45 sec)
+  const repsCheck = clampRepsOrDuration(reps, {
+    previousText: previous?.repsOrDuration,
+    strictNoGrowth: false,
+  });
+  if (repsCheck.adjusted) {
+    reps = repsCheck.value;
+    if (repsCheck.reason) adjustments.push(repsCheck.reason);
   }
 
   let sets = Number.isFinite(proposed.sets) ? Math.round(proposed.sets) : 3;

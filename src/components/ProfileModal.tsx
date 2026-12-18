@@ -3,6 +3,8 @@ import { Download, Moon, Sun, SunMoon, Upload, Volume2, X } from 'lucide-react';
 import {
   FOCUS_AREA_LABEL,
   FocusArea,
+  MOVEMENT_RESTRICTION_LABEL,
+  MovementRestriction,
   ThemeMode,
   UserProfile,
 } from '../types';
@@ -28,6 +30,17 @@ const FOCUS_OPTIONS: FocusArea[] = [
   'NECK_SHOULDERS',
   'KNEE',
   'SHOULDER',
+];
+
+const RESTRICTION_OPTIONS: MovementRestriction[] = [
+  'HERNIATION_PROTRUSION',
+  'HYPERTENSION',
+  'OSTEOPOROSIS',
+  'PREGNANCY',
+  'NO_TWISTS',
+  'NO_IMPACT',
+  'NO_DEEP_SQUATS',
+  'NO_OVERHEAD',
 ];
 
 const REST_OPTIONS = [30, 45, 60, 90, 120];
@@ -58,6 +71,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     profile.defaultRestSeconds
   );
   const [limitations, setLimitations] = useState(profile.limitations);
+  const [movementRestrictions, setMovementRestrictions] = useState<
+    MovementRestriction[]
+  >(profile.movementRestrictions ?? []);
+
+  const toggleRestriction = (key: MovementRestriction) => {
+    setMovementRestrictions((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
+  };
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(profile.themeMode);
   const [dayStartHour, setDayStartHour] = useState(profile.dayStartHour);
@@ -81,6 +103,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       painThreshold,
       defaultRestSeconds,
       limitations: limitations.trim(),
+      movementRestrictions,
       onboardingDone: true,
       themeMode,
       dayStartHour: Math.max(4, Math.min(11, dayStartHour)),
@@ -431,13 +454,47 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </div>
 
+          {/* Medical & Movement Restrictions checkboxes */}
+          <div className="space-y-2 border-t border-[#EDF1EF] pt-4 dark:border-[#263530]">
+            <span className="block text-xs font-semibold text-[#16201C] dark:text-[#EBF2EF]">
+              Ограничения и состояния здоровья
+            </span>
+            <p className="text-[11px] text-[#55625D] dark:text-[#9BAFA7]">
+              Сервер проверит предложенный AI-план на конфликты и ограничит
+              спорные упражнения до щадящего ЛФК (≤2 подходов, без веса).
+            </p>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {RESTRICTION_OPTIONS.map((key) => {
+                const checked = movementRestrictions.includes(key);
+                return (
+                  <label
+                    key={key}
+                    className={`flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                      checked
+                        ? 'border-[#B3261E]/60 bg-[#B3261E]/8 font-medium text-[#7D1A14] dark:border-[#F07167]/60 dark:bg-[#B3261E]/20 dark:text-[#F5B0AB]'
+                        : 'border-[#E0E7E4] bg-[#F8FAF9] text-[#16201C] hover:bg-white dark:border-[#263530] dark:bg-[#0F1614] dark:text-[#EBF2EF]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleRestriction(key)}
+                      className="h-4 w-4 shrink-0 accent-[#B3261E]"
+                    />
+                    <span>{MOVEMENT_RESTRICTION_LABEL[key]}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Limitations */}
           <div>
             <label
               htmlFor="profile-limits"
               className="mb-1 block text-xs font-medium text-[#55625D] dark:text-[#9BAFA7]"
             >
-              Ограничения и заметки для врача / AI
+              Дополнительные ограничения и заметки для врача / AI
             </label>
             <textarea
               id="profile-limits"
