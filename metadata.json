@@ -1,0 +1,6 @@
+{
+  "name": "ЛФК → Тренировка",
+  "description": "Локальный трекер реабилитации и перехода от ЛФК к тренировкам с учетом боли, таймером отдыха, историей занятий и экспортом еженедельного отчета в .txt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
